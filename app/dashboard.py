@@ -25,6 +25,7 @@ def load_csv(path: Path) -> pd.DataFrame:
     return pd.read_csv(path)
 
 
+@st.cache_data(show_spinner=False)
 def get_data():
     daily = load_parquet(DATA_PROCESSED / "lifesnaps_daily.parquet")
     users = load_csv(DATA_PROCESSED / "lifesnaps_user_features.csv")
@@ -36,30 +37,35 @@ def get_data():
     if not engagement_risk.empty and "user_id" in engagement_risk.columns and "user_id" in users.columns:
         users = users.merge(engagement_risk, on="user_id", how="left", suffixes=("", "_risk"))
 
+    if not daily.empty and "date" in daily.columns:
+        daily["date"] = pd.to_datetime(daily["date"])
+
     return daily, users, segments, engagement_risk
 
 
 def sidebar_filters(users: pd.DataFrame, daily: pd.DataFrame):
-    st.sidebar.header("Filters")
+    with st.sidebar:
+        st.header("Filters")
 
-    segment_options = sorted(users.get("segment_label", pd.Series(dtype=str)).dropna().unique())
-    selected_segments = st.sidebar.multiselect("User segments", segment_options, default=segment_options)
+        segment_options = sorted(users.get("segment_label", pd.Series(dtype=str)).dropna().unique())
+        selected_segments = st.multiselect("User segments", segment_options, default=segment_options)
 
-    risk_options = sorted(engagement_risk_labels(users))
-    selected_risks = st.sidebar.multiselect("Risk tiers", risk_options, default=risk_options)
+        risk_options = sorted(engagement_risk_labels(users))
+        selected_risks = st.multiselect("Risk tiers", risk_options, default=risk_options)
 
-    if not daily.empty and "date" in daily.columns:
-        daily["date"] = pd.to_datetime(daily["date"])
-        min_date = daily["date"].min().date()
-        max_date = daily["date"].max().date()
-        date_range = st.sidebar.slider(
-            "Date range",
-            min_value=min_date,
-            max_value=max_date,
-            value=(min_date, max_date),
-        )
-    else:
-        date_range = None
+        if not daily.empty and "date" in daily.columns:
+            min_date = daily["date"].min().date()
+            max_date = daily["date"].max().date()
+            date_range = st.slider(
+                "Date range",
+                min_value=min_date,
+                max_value=max_date,
+                value=(min_date, max_date),
+            )
+        else:
+            date_range = None
+
+        st.caption("LifeSnaps · 71 participants")
 
     return selected_segments, selected_risks, date_range
 
@@ -88,7 +94,6 @@ def apply_filters(
 
     if date_range and not daily.empty and "date" in daily.columns:
         start, end = date_range
-        daily["date"] = pd.to_datetime(daily["date"])
         daily = daily[(daily["date"].dt.date >= start) & (daily["date"].dt.date <= end)]
 
     return daily, users
@@ -98,137 +103,130 @@ def tab_executive_overview(daily: pd.DataFrame, users: pd.DataFrame, segments: p
     st.subheader("Executive KPIs")
 
     if users.empty:
-        st.info("User-level features not available yet. Run notebook 02_cleaning.ipynb first.")
+        st.caption("User-level features not available yet. Run notebook 02_cleaning.ipynb first.")
         return
 
-    kpi_cols = st.columns(4)
-    with kpi_cols[0]:
-        st.metric("Users", int(users["user_id"].nunique()))
-    with kpi_cols[1]:
+    with st.container(horizontal=True):
+        st.metric("Users", int(users["user_id"].nunique()), border=True)
         if "recovery_score_avg" in users.columns:
-            st.metric("Avg recovery score", f"{users['recovery_score_avg'].mean():.1f}")
-    with kpi_cols[2]:
+            st.metric("Avg recovery score", f"{users['recovery_score_avg'].mean():.1f}", border=True)
         if "engagement_score_avg" in users.columns:
-            st.metric("Avg engagement score", f"{users['engagement_score_avg'].mean():.1f}")
-    with kpi_cols[3]:
+            st.metric("Avg engagement score", f"{users['engagement_score_avg'].mean():.1f}", border=True)
         if "disengagement_flag" in users.columns:
             rate = users["disengagement_flag"].mean()
-            st.metric("Disengagement rate", f"{rate * 100:.1f}%")
+            st.metric("Disengagement rate", f"{rate * 100:.1f}%", border=True)
 
     if not daily.empty and "date" in daily.columns and "data_completeness_pct" in daily.columns:
-        daily_grouped = (
-            daily.groupby("date")["data_completeness_pct"]
-            .mean()
-            .reset_index()
-        )
-        fig = px.line(
-            daily_grouped,
-            x="date",
-            y="data_completeness_pct",
-            title="Average Data Completeness Over Time",
-            labels={"data_completeness_pct": "Data completeness (%)"},
-        )
-        st.plotly_chart(fig, use_container_width=True)
+        with st.container(border=True):
+            st.subheader("Average data completeness over time")
+            daily_grouped = (
+                daily.groupby("date")["data_completeness_pct"]
+                .mean()
+                .reset_index()
+            )
+            st.line_chart(daily_grouped, x="date", y="data_completeness_pct", y_label="Data completeness (%)")
 
     if not segments.empty and "segment_label" in segments.columns:
-        seg_counts = segments["segment_label"].value_counts().reset_index()
-        seg_counts.columns = ["segment_label", "n_users"]
-        fig = px.pie(
-            seg_counts,
-            names="segment_label",
-            values="n_users",
-            title="User Segment Distribution",
-        )
-        st.plotly_chart(fig, use_container_width=True)
+        with st.container(border=True):
+            st.subheader("User segment distribution")
+            seg_counts = segments["segment_label"].value_counts().reset_index()
+            seg_counts.columns = ["segment_label", "n_users"]
+            fig = px.pie(
+                seg_counts,
+                names="segment_label",
+                values="n_users",
+            )
+            st.plotly_chart(fig, use_container_width=True)
 
 
 def tab_recovery_sleep(daily: pd.DataFrame, users: pd.DataFrame):
-    st.subheader("Recovery & Sleep")
+    st.subheader("Recovery & sleep")
 
     if users.empty:
-        st.info("No user-level data; run earlier notebooks first.")
+        st.caption("No user-level data; run earlier notebooks first.")
         return
 
     if "recovery_score_avg" in users.columns:
-        fig = px.histogram(
-            users,
-            x="recovery_score_avg",
-            nbins=20,
-            title="Distribution of Average Recovery Score",
-        )
-        st.plotly_chart(fig, use_container_width=True)
+        with st.container(border=True):
+            st.subheader("Distribution of average recovery score")
+            fig = px.histogram(
+                users,
+                x="recovery_score_avg",
+                nbins=20,
+            )
+            st.plotly_chart(fig, use_container_width=True)
 
     user_ids = users["user_id"].unique().tolist()
     if user_ids and not daily.empty and "recovery_score" in daily.columns:
         selected_user = st.selectbox("User for recovery & HRV time series", user_ids)
         g = daily[daily["user_id"] == selected_user].sort_values("date")
 
-        fig = px.line(
-            g,
-            x="date",
-            y=["recovery_score", "hrv_ms", "resting_hr"],
-            title="Recovery, HRV, and Resting HR Over Time",
-        )
-        st.plotly_chart(fig, use_container_width=True)
+        with st.container(border=True):
+            st.subheader("Recovery, HRV, and resting HR over time")
+            fig = px.line(
+                g,
+                x="date",
+                y=["recovery_score", "hrv_ms", "resting_hr"],
+            )
+            st.plotly_chart(fig, use_container_width=True)
 
     cols = ["sleep_deep_ratio", "sleep_light_ratio", "sleep_rem_ratio", "sleep_wake_ratio"]
     if not daily.empty and set(cols).issubset(daily.columns):
-        sleep_avg = daily[cols].mean().reset_index()
-        sleep_avg.columns = ["stage", "ratio"]
-        fig = px.bar(
-            sleep_avg,
-            x="stage",
-            y="ratio",
-            title="Average Sleep Stage Ratios",
-        )
-        st.plotly_chart(fig, use_container_width=True)
+        with st.container(border=True):
+            st.subheader("Average sleep stage ratios")
+            sleep_avg = daily[cols].mean().reset_index()
+            sleep_avg.columns = ["stage", "ratio"]
+            st.bar_chart(sleep_avg, x="stage", y="ratio")
 
 
 def tab_engagement_retention(daily: pd.DataFrame, users: pd.DataFrame):
-    st.subheader("Engagement & Retention")
+    st.subheader("Engagement & retention")
 
     if users.empty:
-        st.info("Engagement risk outputs missing; run notebook 04_engagement_retention.ipynb.")
+        st.caption("Engagement risk outputs missing; run notebook 04_engagement_retention.ipynb.")
         return
 
     if "risk_tier" in users.columns:
-        tier_counts = users["risk_tier"].value_counts(dropna=False).reset_index()
-        tier_counts.columns = ["risk_tier", "n_users"]
-        fig = px.pie(
-            tier_counts,
-            names="risk_tier",
-            values="n_users",
-            title="Engagement Risk Tiers",
-        )
-        st.plotly_chart(fig, use_container_width=True)
+        with st.container(border=True):
+            st.subheader("Engagement risk tiers")
+            tier_counts = users["risk_tier"].value_counts(dropna=False).reset_index()
+            tier_counts.columns = ["risk_tier", "n_users"]
+            fig = px.pie(
+                tier_counts,
+                names="risk_tier",
+                values="n_users",
+            )
+            st.plotly_chart(fig, use_container_width=True)
 
     if "risk_score" in users.columns and "segment_label" in users.columns:
-        fig = px.box(
-            users,
-            x="segment_label",
-            y="risk_score",
-            title="Engagement Risk Score by Segment",
-        )
-        st.plotly_chart(fig, use_container_width=True)
+        with st.container(border=True):
+            st.subheader("Engagement risk score by segment")
+            fig = px.box(
+                users,
+                x="segment_label",
+                y="risk_score",
+            )
+            st.plotly_chart(fig, use_container_width=True)
 
     if not daily.empty and "data_completeness_pct" in daily.columns:
-        sample_users = daily["user_id"].dropna().unique().tolist()[:20]
-        traj = daily[daily["user_id"].isin(sample_users)].copy()
-        fig = px.line(
-            traj,
-            x="date",
-            y="data_completeness_pct",
-            color="user_id",
-            title="Sample Engagement Trajectories (Data Completeness)",
-        )
-        st.plotly_chart(fig, use_container_width=True)
+        with st.container(border=True):
+            st.subheader("Sample engagement trajectories (data completeness)")
+            sample_users = daily["user_id"].dropna().unique().tolist()[:20]
+            traj = daily[daily["user_id"].isin(sample_users)].copy()
+            fig = px.line(
+                traj,
+                x="date",
+                y="data_completeness_pct",
+                color="user_id",
+            )
+            st.plotly_chart(fig, use_container_width=True)
 
 
 def tab_user_segments(users: pd.DataFrame):
-    st.subheader("User Segments")
+    st.subheader("User segments")
 
     if users.empty or "segment_label" not in users.columns:
-        st.info("User segment information not available. Run notebook 03_segmentation.ipynb.")
+        st.caption("User segment information not available. Run notebook 03_segmentation.ipynb.")
         return
 
     metrics = [
@@ -243,38 +241,55 @@ def tab_user_segments(users: pd.DataFrame):
         if c in users.columns
     ]
     seg_summary = users.groupby("segment_label")[metrics].mean().reset_index()
-    st.dataframe(seg_summary)
+
+    with st.container(border=True):
+        st.subheader("Segment summary")
+        column_config = {"segment_label": "Segment"}
+        if "recovery_score_avg" in seg_summary.columns:
+            column_config["recovery_score_avg"] = st.column_config.NumberColumn("Avg recovery", format="%.1f")
+        if "engagement_score_avg" in seg_summary.columns:
+            column_config["engagement_score_avg"] = st.column_config.NumberColumn("Avg engagement", format="%.1f")
+        if "sleep_hours_mean" in seg_summary.columns:
+            column_config["sleep_hours_mean"] = st.column_config.NumberColumn("Sleep (h)", format="%.1f")
+        if "total_steps_mean" in seg_summary.columns:
+            column_config["total_steps_mean"] = st.column_config.NumberColumn("Steps", format="%d")
+        if "wear_compliance_pct" in seg_summary.columns:
+            column_config["wear_compliance_pct"] = st.column_config.ProgressColumn(
+                "Wear compliance", min_value=0, max_value=1
+            )
+        st.dataframe(seg_summary, hide_index=True, column_config=column_config)
 
     if len(metrics) >= 2:
-        fig = px.scatter_matrix(
-            users,
-            dimensions=metrics,
-            color="segment_label",
-            title="Segment Comparison Across Key Metrics",
-        )
-        st.plotly_chart(fig, use_container_width=True)
+        with st.container(border=True):
+            st.subheader("Segment comparison across key metrics")
+            fig = px.scatter_matrix(
+                users,
+                dimensions=metrics,
+                color="segment_label",
+            )
+            st.plotly_chart(fig, use_container_width=True)
 
 
 def tab_insights():
-    st.subheader("Key Findings & Recommendations")
+    st.subheader("Key findings & recommendations")
     st.markdown(
         """
-### Recovery Drivers
+### Recovery drivers
 - Sleep duration is the strongest modifiable predictor of recovery score (r = 0.24)
 - Daily step count shows a moderate positive association (r = 0.21)
 - Conscientiousness (personality trait) correlates positively (r = 0.33) — may reflect consistent healthy habits
 - Correlations are weak-to-moderate — recovery is multifactorial
 
-### User Segments
+### User segments
 - **65% of users are Low Engagement** — the largest opportunity for intervention
 - **Active but Recovering** users (6%) show high activity but low recovery — potential overtraining
 - **Well Recovered** users (20%) have the best health profiles and highest retention
 
-### Engagement Risk
+### Engagement risk
 - 46.5% of users showed disengagement signals during the study period
 - 19 users (27%) classified as high risk based on engagement and compliance metrics
 
-### Data Limitations
+### Data limitations
 - Small sample (71 users) from an academic study — may not generalize to production
 - HRV coverage only 33% — recovery score relies heavily on sleep and resting HR
 - Weak cluster separation (silhouette = 0.182) — segments are tendencies, not rigid categories
@@ -284,8 +299,12 @@ def tab_insights():
 
 
 def main():
-    st.set_page_config(page_title="Wearable Health Analytics", layout="wide")
-    st.title("Wearable Health Analytics")
+    st.set_page_config(
+        page_title="Wearable health analytics",
+        page_icon=":material/monitor_heart:",
+        layout="wide",
+    )
+    st.title("Wearable health analytics")
 
     daily, users, segments, engagement_risk = get_data()
 
@@ -294,11 +313,11 @@ def main():
 
     tabs = st.tabs(
         [
-            "Executive Overview",
-            "Recovery & Sleep",
-            "Engagement & Retention",
-            "User Segments",
-            "Insights & Recommendations",
+            ":material/dashboard: Overview",
+            ":material/bedtime: Recovery & sleep",
+            ":material/group: Engagement",
+            ":material/pie_chart: Segments",
+            ":material/lightbulb: Insights",
         ]
     )
 
